@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+.env*
+.git
+docs
+e2e
+sauvegardes
+backups

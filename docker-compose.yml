@@ -1,0 +1,58 @@
+# Production : docker compose --env-file .env.production up -d --build
+# Seul le proxy est exposé. La base n'est joignable que par l'application.
+services:
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: edumanage_owner
+      POSTGRES_DB: edumanage
+      POSTGRES_PASSWORD: ${DB_OWNER_PASSWORD:?}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "edumanage_owner", "-d", "edumanage"]
+      interval: 5s
+      retries: 20
+
+  # Applique les migrations puis s'arrête. Seul service à connaître le compte propriétaire.
+  outils:
+    build: .
+    image: edumanage
+    command: ["node", "dist/cli/migrate.js"]
+    environment:
+      DATABASE_ADMIN_URL: postgres://edumanage_owner:${DB_OWNER_PASSWORD:?}@db:5432/edumanage
+      DATABASE_URL: postgres://edumanage_app:${DB_APP_PASSWORD:?}@db:5432/edumanage
+      PUBLIC_ORIGIN: https://${DOMAINE:?}
+    depends_on: { db: { condition: service_healthy } }
+
+  app:
+    image: edumanage
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://edumanage_app:${DB_APP_PASSWORD:?}@db:5432/edumanage
+      PUBLIC_ORIGIN: https://${DOMAINE:?}
+      TRUST_PROXY: "true"
+      ALLOW_SIGNUP: ${ALLOW_SIGNUP:-false}
+      PAYMENT_PROVIDER: aucun
+      MFA_SECRET_KEY: ${MFA_SECRET_KEY:?}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-}
+    depends_on: { outils: { condition: service_completed_successfully } }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Certificat HTTPS obtenu et renouvelé automatiquement (Let's Encrypt).
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: { DOMAINE: "${DOMAINE:?}" }
+    volumes: [./deploiement/Caddyfile:/etc/caddy/Caddyfile:ro, caddy:/data]
+    depends_on: [app]
+
+volumes:
+  db:
+  caddy:
